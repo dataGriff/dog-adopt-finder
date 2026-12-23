@@ -8,9 +8,9 @@ Whether scraping rescue websites is acceptable has not been decided. This reposi
 
 | Guard | State |
 | --- | --- |
-| Schedule | `triggers.crons` is empty in `wrangler.jsonc`. The scheduled handler exists but nothing fires it. |
-| Live fetching | Off. A run in live mode fails with "live fetching is disabled" unless the var `FINDER_LIVE_FETCH` names that one adapter. |
-| Fixtures | **Synthetic.** The HTML under `src/adapters/*/fixtures` was written by hand to match the selectors the previous implementation parsed. No rescue website was fetched to build it. |
+| Schedule | `triggers.crons` is empty in `wrangler.jsonc`. The scheduled handler exists but nothing fires it. When it does fire, it skips every adapter that is not live. |
+| Live fetching | Off. A run in live mode fails with "live fetching is disabled" unless the var `FINDER_LIVE_FETCH`, a comma-separated list, names that adapter. |
+| Fixtures | **Synthetic.** The HTML under `src/adapters/*/fixtures` was written by hand to match the selectors the previous implementation parsed. No rescue website was fetched to build it. They describe invented dogs, so a fixture run fails unless `ALLOW_FIXTURE_RUNS` is `true`, which belongs in `.dev.vars` only. The API refuses fixture snapshots in production as well. |
 | Running | Only by hand: `POST /run/:adapter`, protected by a bearer secret. |
 
 Everything else (parsing, validation against the contract, queueing, posting to the API with idempotency, retry rules) is complete and tested against the fixtures.
@@ -28,15 +28,28 @@ POST /run/cardiff-dogs-home?mode=fixture
   -> POST /v1/ingest/rescues/{rescueId}/snapshots     Idempotency-Key = envelope id, bearer = FINDER_SERVICE_TOKEN
 ```
 
-The consumer acks on 2xx and on 400/401/404/409 (a retry cannot change those), and retries on 429, 5xx and network errors. The API answers 503 while an earlier attempt at the same snapshot is still running, so that retry is kept until the snapshot is stored. The API lets a retry take over an attempt that died after two minutes, so the retries in `wrangler.jsonc` (five, a minute apart) must keep outlasting that. An adapter that throws sends an `AdapterFailed` event on `finder.adapter.failed.v1` instead, which the consumer logs.
+The consumer acks on 2xx and on 400/404/409 (a retry cannot change those), and retries on 401/403 (the token can be corrected), 429, 5xx and network errors. A snapshot that runs out of retries moves to a [dead-letter queue](#undelivered-snapshots). The API answers 503 while an earlier attempt at the same snapshot is still running, so that retry is kept until the snapshot is stored. The API lets a retry take over an attempt that died after two minutes, so the retries in `wrangler.jsonc` (five, a minute apart) must keep outlasting that. An adapter that throws sends an `AdapterFailed` event on `finder.adapter.failed.v1` instead, which the consumer logs.
 
 Only factual, non-copyrightable data is captured: name, age category, size, gender, breed words, compatibility flags, and a *link* to the rescue's own image. Descriptions are never read. Anything a page does not state is `null`.
+
+## Undelivered snapshots
+
+After five retries, about five minutes, a snapshot moves to the queue `dogadopt-finder-snapshots-dlq` instead of being deleted. Nothing reads that queue, so snapshots wait there until they expire: after 14 days with the setting under [Deploying](#deploying), and after 24 hours on the Workers Free plan.
+
+To send them again, fix the cause (for a wrong token, `wrangler secret put FINDER_SERVICE_TOKEN`), then:
+
+```sh
+task dead-letters:replay   # attaches this worker to the dead-letter queue, which posts each snapshot again
+task dead-letters:stop     # once the queue is empty
+```
+
+Sending again is safe. Each snapshot keeps its Idempotency-Key, and the API ignores one that is older than what it already has. While the replay is attached, a snapshot that still fails goes back to the main queue rather than being lost, so it keeps cycling until the cause is fixed or the replay is stopped.
 
 ## Running locally
 
 ```sh
 pnpm install
-cp .dev.vars.example .dev.vars      # set FINDER_RUN_TOKEN and FINDER_SERVICE_TOKEN
+cp .dev.vars.example .dev.vars      # set FINDER_RUN_TOKEN and FINDER_SERVICE_TOKEN; it also allows fixture runs
 pnpm dev                            # wrangler dev on http://localhost:8787 (the API's dev port is also 8787; change one)
 ```
 
@@ -47,7 +60,7 @@ curl -X POST -H "Authorization: Bearer $FINDER_RUN_TOKEN" \
 # {"ok":true,"eventId":"...","adapter":"cardiff-dogs-home","rescueId":"...","mode":"fixture","dogCount":3}
 ```
 
-With `wrangler dev` the queue is simulated locally, so the consumer runs a few seconds later and posts to `API_BASE_URL` (set in `wrangler.jsonc` vars; point it at a local dog-adopt-api).
+With `wrangler dev` the queue is simulated locally, so the consumer runs a few seconds later and posts to `API_BASE_URL` (set in `wrangler.jsonc` vars; point it at a local dog-adopt-api, which must have `ALLOW_FIXTURE_SNAPSHOTS=true` in its own `.dev.vars`).
 
 ```sh
 pnpm check     # fixtures:check, lint, typecheck, test, wrangler deploy --dry-run
@@ -66,7 +79,7 @@ pnpm test
 Do these in order, one rescue at a time, and only after the decision to scrape that site has been taken (check its terms and robots.txt first):
 
 1. Save real copies of the listing page and a few dog pages, replace the synthetic fixtures under `src/adapters/<adapter>/fixtures/`, run `pnpm fixtures:build`, and fix the parsing rules until the adapter test passes on real pages. Bump `adapterVersion`.
-2. Set the Worker var `FINDER_LIVE_FETCH=<adapter name>` (in `wrangler.jsonc` `vars` or the dashboard). Only that adapter may fetch; every other adapter keeps running from fixtures.
+2. Add the adapter's name to the Worker var `FINDER_LIVE_FETCH`, a comma-separated list (in `wrangler.jsonc` `vars` or the dashboard). Only the adapters it names may fetch; the schedule skips every other one.
 3. Run it by hand once: `POST /run/<adapter>?mode=live`. The live fetcher identifies itself as `DogAdoptFinder/1.0 (+https://github.com/dataGriff/dog-adopt-finder)` and waits at least one second between requests to the same host. Check the API's `SnapshotResult` counts.
 4. Only then add a schedule in `wrangler.jsonc`, e.g. `"triggers": { "crons": ["0 8 * * *"] }`, and deploy.
 
@@ -74,9 +87,12 @@ To switch it off again, unset `FINDER_LIVE_FETCH` or empty the crons; both take 
 
 ## Deploying
 
-`deploy.yml` deploys on push to `main` only when the `CLOUDFLARE_API_TOKEN` secret exists. Before the first deploy create the queue (`wrangler queues create dogadopt-finder-snapshots`) and set the secrets:
+`deploy.yml` deploys on push to `main` only when the `CLOUDFLARE_API_TOKEN` secret exists. Before the first deploy create the queues and set the secrets:
 
 ```sh
+wrangler queues create dogadopt-finder-snapshots
+wrangler queues create dogadopt-finder-snapshots-dlq
+wrangler queues update dogadopt-finder-snapshots-dlq --message-retention-period-secs 1209600   # 14 days; needs Workers Paid
 wrangler secret put FINDER_RUN_TOKEN
 wrangler secret put FINDER_SERVICE_TOKEN   # the token the Dogs API was configured with
 ```

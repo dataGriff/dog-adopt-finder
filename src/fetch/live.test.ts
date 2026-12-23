@@ -1,6 +1,6 @@
-// Scenarios: Live fetching is off unless explicitly enabled / can be enabled for one adapter at a time
+// Scenarios: Live fetching is off unless explicitly enabled / is enabled adapter by adapter / several can be live together
 import { describe, expect, it, vi } from 'vitest';
-import { createLiveFetcher, LiveFetchDisabledError, MIN_GAP_MS, USER_AGENT } from './live.js';
+import { createLiveFetcher, isLive, LiveFetchDisabledError, MIN_GAP_MS, USER_AGENT } from './live.js';
 
 describe('Scenario: Live fetching is off unless explicitly enabled', () => {
   it.each([{}, { FINDER_LIVE_FETCH: '' }, { FINDER_LIVE_FETCH: 'some-other-rescue' }])('refuses to construct with env %o', (env) => {
@@ -9,7 +9,14 @@ describe('Scenario: Live fetching is off unless explicitly enabled', () => {
   });
 });
 
-describe('Scenario: Live fetching can be enabled for one adapter at a time', () => {
+describe('Scenario: Several adapters can be live together', () => {
+  it('reads FINDER_LIVE_FETCH as a comma-separated list of exact names', () => {
+    const env = { FINDER_LIVE_FETCH: 'cardiff-dogs-home, other-rescue,' };
+    expect(['cardiff-dogs-home', 'other-rescue', 'other', 'cardiff-dogs-home, other-rescue'].map((name) => isLive(env, name))).toEqual([true, true, false, false]);
+  });
+});
+
+describe('Scenario: Live fetching is enabled adapter by adapter', () => {
   it('fetches with the finder User-Agent and keeps requests to one host at least 1 second apart', async () => {
     let clock = 1_000_000;
     const sleeps: number[] = [];

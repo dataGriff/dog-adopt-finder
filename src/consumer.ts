@@ -1,17 +1,24 @@
 // Queue consumer: posts each captured snapshot to the Dogs API with the
 // envelope id as the Idempotency-Key, so a redelivery cannot double-apply.
-// Ack/retry follows the table in capture-snapshot.feature.
+// Ack/retry follows the table in capture-snapshot.feature. A message that
+// runs out of retries moves to the dead-letter queue (see wrangler.jsonc).
+// Attaching this worker to that queue sends its messages again; nothing here
+// depends on which queue a batch came from.
 import { createDogsApiClient, snapshotCapturedEvent, adapterFailedEvent, EVENT_TYPES } from '@dogadopt/contracts';
 import type { FinderEvent } from '@dogadopt/contracts';
 import type { Env } from './env.js';
 
 export type Disposition = 'ack' | 'retry';
 
-/** 2xx and every 4xx except 429 are final; 429, 5xx and network errors can succeed later. */
+/**
+ * 2xx and the 4xx that are about the snapshot itself are final. 401 and 403
+ * are about our token, which can be corrected, so they are retried along with
+ * 429, 5xx and network errors.
+ */
 export function dispositionFor(status: number | null): Disposition {
   if (status === null) return 'retry';
   if (status >= 200 && status < 300) return 'ack';
-  if (status === 429) return 'retry';
+  if (status === 401 || status === 403 || status === 429) return 'retry';
   if (status >= 400 && status < 500) return 'ack';
   return 'retry';
 }

@@ -3,7 +3,7 @@ import { createApp } from './app.js';
 import { adapters } from './adapters/registry.js';
 import { handleBatch } from './consumer.js';
 import type { Env } from './env.js';
-import { runAdapter } from './run.js';
+import { runScheduled } from './run.js';
 
 const app = createApp();
 
@@ -11,13 +11,9 @@ export default {
   fetch: app.fetch,
 
   // No cron is configured in wrangler.jsonc, so this never fires today.
-  // When a schedule is added it runs every adapter in fixture mode, except
-  // the one adapter FINDER_LIVE_FETCH names, which runs live.
+  // When a schedule is added it runs only the adapters FINDER_LIVE_FETCH names.
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    for (const adapter of adapters.values()) {
-      const mode = env.FINDER_LIVE_FETCH?.trim() === adapter.name ? 'live' : 'fixture';
-      ctx.waitUntil(runAdapter(adapter, mode, env).then((o) => console.log(`scheduled ${adapter.name} ${mode}: ${o.ok ? `${o.dogCount} dogs` : o.error}`)));
-    }
+    ctx.waitUntil(runScheduled(adapters.values(), env));
   },
 
   async queue(batch: MessageBatch<FinderEvent>, env: Env): Promise<void> {

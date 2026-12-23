@@ -1,4 +1,5 @@
 // Scenarios: The queue consumer posts the snapshot with the envelope id as Idempotency-Key / retries only what can succeed later
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { EVENT_SOURCES, EVENT_TYPES, makeEvent, problemResponse, snapshotCapturedEvent } from '@dogadopt/contracts';
 import type { FinderEvent } from '@dogadopt/contracts';
@@ -28,7 +29,7 @@ describe('Scenario: The queue consumer posts the snapshot with the envelope id a
 });
 
 describe('Scenario Outline: The consumer retries only what can succeed later', () => {
-  it.each([[200, 'ack'], [400, 'ack'], [401, 'ack'], [404, 'ack'], [409, 'ack'], [429, 'retry'], [503, 'retry']] as const)('API answers %i -> %s', async (status, outcome) => {
+  it.each([[200, 'ack'], [400, 'ack'], [401, 'retry'], [403, 'retry'], [404, 'ack'], [409, 'ack'], [429, 'retry'], [503, 'retry']] as const)('API answers %i -> %s', async (status, outcome) => {
     const fetchMock = vi.fn(async () => new Response(status === 200 ? JSON.stringify(result) : JSON.stringify({ type: 'about:blank', title: 'x', status, errorCode: 'internal_error' }), { status, headers: { 'content-type': status === 200 ? 'application/json' : 'application/problem+json' } }));
     expect(await handleMessage(message, env, { fetch: fetchMock as unknown as typeof fetch, log: () => {} })).toBe(outcome);
     expect(dispositionFor(status)).toBe(outcome);
@@ -46,6 +47,13 @@ describe('Scenario Outline: The consumer retries only what can succeed later', (
     expect([await deliver(), await deliver(), await deliver()]).toEqual(['retry', 'retry', 'ack']);
     expect(keys).toEqual([message.id, message.id, message.id]);
   });
+  it('Scenario: Fixing a wrong service token lets waiting snapshots through', async () => {
+    const fetchMock = vi.fn(async (input: Request) => (input.headers.get('Authorization') === 'Bearer right' ? new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } }) : problemResponse('unauthorized')));
+    const deliver = (token: string) => handleMessage(message, { ...env, FINDER_SERVICE_TOKEN: token }, { fetch: fetchMock as unknown as typeof fetch, log: () => {} });
+    expect(await deliver('wrong')).toBe('retry');
+    expect(await deliver('right')).toBe('ack');
+    expect(fetchMock.mock.calls.map(([r]) => r.headers.get('Idempotency-Key'))).toEqual([message.id, message.id]);
+  });
   it('a different snapshot on a used key is final', async () => {
     const fetchMock = vi.fn(async () => problemResponse('idempotency_conflict'));
     expect(await handleMessage(message, env, { fetch: fetchMock as unknown as typeof fetch, log: () => {} })).toBe('ack');
@@ -59,6 +67,13 @@ describe('Scenario Outline: The consumer retries only what can succeed later', (
     const fetchMock = vi.fn();
     expect(await handleMessage(message, { ...env, FINDER_SERVICE_TOKEN: undefined }, { fetch: fetchMock as unknown as typeof fetch, log: () => {} })).toBe('retry');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('Scenario: A snapshot that cannot be delivered is kept', () => {
+  it('the consumer has a dead-letter queue, which nothing consumes', () => {
+    const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as { queues: { consumers: { queue: string; dead_letter_queue?: string }[] } };
+    expect(config.queues.consumers.map((c) => [c.queue, c.dead_letter_queue])).toEqual([['dogadopt-finder-snapshots', 'dogadopt-finder-snapshots-dlq']]);
   });
 });
 

@@ -4,12 +4,13 @@ import { CHANNELS, EVENT_SOURCES, EVENT_TYPES, snapshotCapturedEvent, adapterFai
 import { cardiffBrokenListing, cardiffDogsHome, CARDIFF_LISTING_URL } from './adapters/cardiff-dogs-home/index.js';
 import type { Env } from './env.js';
 import { FixtureFetcher } from './fetch/fixture.js';
-import { runAdapter } from './run.js';
+import { runAdapter, runScheduled } from './run.js';
 
 function fakeEnv(overrides: Partial<Env> = {}): Env & { sent: unknown[] } {
   const sent: unknown[] = [];
   return {
     API_BASE_URL: 'http://api.test',
+    ALLOW_FIXTURE_RUNS: 'true',
     SNAPSHOTS: { send: async (body: unknown) => { sent.push(body); }, sendBatch: async () => {} } as unknown as Queue,
     sent,
     ...overrides,
@@ -63,7 +64,7 @@ describe('Scenario: Live fetching is off unless explicitly enabled (run)', () =>
   });
 });
 
-describe('Scenario: Live fetching can be enabled for one adapter at a time (never leaves the rescue host)', () => {
+describe('Scenario: Live fetching is enabled adapter by adapter (never leaves the rescue host)', () => {
   it('ignores third-party and non-dog links on a live listing so no other host is fetched', async () => {
     const tampered = cardiffDogsHome.fixtures[CARDIFF_LISTING_URL]!.replace(
       '</body>',
@@ -82,6 +83,34 @@ describe('Scenario: Live fetching can be enabled for one adapter at a time (neve
     expect([...hosts]).toEqual(['www.cardiffdogshome.co.uk']);
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('https://evil.example/track');
     expect(fetchMock).toHaveBeenCalledTimes(4); // listing + 3 dogs, nothing else
+  });
+});
+
+describe('Scenario: Fixture runs are refused outside development', () => {
+  it.each([undefined, '', 'false'])('ALLOW_FIXTURE_RUNS=%s sends AdapterFailed and no snapshot', async (allow) => {
+    const env = fakeEnv({ ALLOW_FIXTURE_RUNS: allow });
+    const outcome = await runAdapter(cardiffDogsHome, 'fixture', env);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.error).toMatch(/fixture runs are disabled/);
+    expect(env.sent.map((e) => (e as { type: string }).type)).toEqual([EVENT_TYPES.finderAdapterFailed]);
+  });
+});
+
+describe('Scenario: The schedule only runs live adapters', () => {
+  const other = { ...cardiffDogsHome, name: 'other-rescue' };
+  const third = { ...cardiffDogsHome, name: 'third-rescue' };
+  const live = { fetch: (async (url: string | URL | Request) => new Response(cardiffDogsHome.fixtures[String(url)] ?? '', { status: 200 })) as unknown as typeof fetch, sleep: async () => {} };
+
+  it('sends nothing for an adapter that is not live, even where fixtures are allowed', async () => {
+    const env = fakeEnv();
+    await runScheduled([cardiffDogsHome, other], env, { live }, () => {});
+    expect(env.sent).toEqual([]);
+  });
+  it('Scenario: Several adapters can be live together', async () => {
+    const env = fakeEnv({ FINDER_LIVE_FETCH: 'cardiff-dogs-home, other-rescue' });
+    await runScheduled([cardiffDogsHome, other, third], env, { live }, () => {});
+    const sources = env.sent.map((e) => snapshotCapturedEvent.parse(e).data.snapshot.source);
+    expect(sources.map((s) => s.mode)).toEqual(['live', 'live']);
   });
 });
 
