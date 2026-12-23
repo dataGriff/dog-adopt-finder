@@ -5,7 +5,7 @@ export const MIN_GAP_MS = 1000;
 
 export class LiveFetchDisabledError extends Error {
   constructor(adapter: string) {
-    super(`live fetching is disabled: set FINDER_LIVE_FETCH=${adapter} to enable it for this adapter`);
+    super(`live fetching is disabled: add ${adapter} to FINDER_LIVE_FETCH to enable it for this adapter`);
     this.name = 'LiveFetchDisabledError';
   }
 }
@@ -49,8 +49,13 @@ export class LiveFetcher implements Fetcher {
   }
 }
 
+/** True when FINDER_LIVE_FETCH, a comma-separated list, names this adapter. */
+export function isLive(env: { FINDER_LIVE_FETCH?: string }, adapterName: string): boolean {
+  return (env.FINDER_LIVE_FETCH ?? '').split(',').some((name) => name.trim() === adapterName);
+}
+
 /** The one gate on live fetching. */
 export function createLiveFetcher(env: { FINDER_LIVE_FETCH?: string }, adapterName: string, deps: LiveFetcherDeps = {}): LiveFetcher {
-  if (!env.FINDER_LIVE_FETCH || env.FINDER_LIVE_FETCH.trim() !== adapterName) throw new LiveFetchDisabledError(adapterName);
+  if (!isLive(env, adapterName)) throw new LiveFetchDisabledError(adapterName);
   return new LiveFetcher(deps);
 }

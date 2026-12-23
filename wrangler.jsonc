@@ -14,8 +14,11 @@
 
   "vars": {
     "API_BASE_URL": "http://localhost:8787"
-    // FINDER_LIVE_FETCH is deliberately absent. Setting it to an adapter
-    // name (e.g. "cardiff-dogs-home") is the only way live fetching turns on.
+    // FINDER_LIVE_FETCH is deliberately absent. Setting it to a comma-separated
+    // list of adapter names (e.g. "cardiff-dogs-home") is the only way live
+    // fetching turns on.
+    // ALLOW_FIXTURE_RUNS is deliberately absent too: fixtures are invented
+    // dogs. It belongs in .dev.vars only.
   },
 
   // Secrets (wrangler secret put): FINDER_RUN_TOKEN, FINDER_SERVICE_TOKEN
@@ -30,7 +33,10 @@
         "max_batch_size": 5,
         "max_batch_timeout": 5,
         "max_retries": 5,
-        "retry_delay": 60
+        "retry_delay": 60,
+        // Undeliverable snapshots wait here instead of being deleted. It has no
+        // consumer on purpose: see "Undelivered snapshots" in the README.
+        "dead_letter_queue": "dogadopt-finder-snapshots-dlq"
       }
     ]
   }

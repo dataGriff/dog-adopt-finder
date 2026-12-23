@@ -6,7 +6,7 @@ import type { Env } from './env.js';
 
 function env(): Env & { sent: unknown[] } {
   const sent: unknown[] = [];
-  return { API_BASE_URL: 'http://api.test', FINDER_RUN_TOKEN: 'run-token', SNAPSHOTS: { send: async (b: unknown) => { sent.push(b); } } as unknown as Queue, sent };
+  return { API_BASE_URL: 'http://api.test', FINDER_RUN_TOKEN: 'run-token', ALLOW_FIXTURE_RUNS: 'true', SNAPSHOTS: { send: async (b: unknown) => { sent.push(b); } } as unknown as Queue, sent };
 }
 
 describe('Scenario: The schedule ships disabled', () => {
@@ -15,6 +15,7 @@ describe('Scenario: The schedule ships disabled', () => {
     const stripped = config.replace(/\/\/.*$/gm, '');
     expect(stripped).toMatch(/"triggers"\s*:\s*\{\s*"crons"\s*:\s*\[\s*\]\s*\}/);
     expect(stripped).not.toMatch(/FINDER_LIVE_FETCH/);
+    expect(stripped).not.toMatch(/ALLOW_FIXTURE_RUNS/);
   });
   it('a capture can be started by hand through the run endpoint', async () => {
     const e = env();
@@ -52,6 +53,12 @@ describe('Scenario: The schedule ships disabled', () => {
     const res = await createApp().request('/run/cardiff-dogs-home?mode=live', { method: 'POST', headers: { Authorization: 'Bearer run-token' } }, e);
     expect(res.status).toBe(502);
     expect(((await res.json()) as { error: string }).error).toMatch(/live fetching is disabled/);
+  });
+  it('fixture mode, the default, is refused through the endpoint unless allowed', async () => {
+    const e = { ...env(), ALLOW_FIXTURE_RUNS: undefined };
+    const res = await createApp().request('/run/cardiff-dogs-home', { method: 'POST', headers: { Authorization: 'Bearer run-token' } }, e);
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toMatch(/fixture runs are disabled/);
   });
   it('lists adapters and health', async () => {
     const e = env();

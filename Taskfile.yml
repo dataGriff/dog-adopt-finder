@@ -16,6 +16,14 @@ tasks:
       ADAPTER: '{{.ADAPTER | default "cardiff-dogs-home"}}'
     cmds:
       - curl -sS -X POST -H "Authorization: Bearer $FINDER_RUN_TOKEN" "http://localhost:8787/run/{{.ADAPTER}}?mode=fixture"
+  dead-letters:replay:
+    desc: Send undelivered snapshots to the API again. Fix the cause first, then run dead-letters:stop once the queue is empty.
+    cmds:
+      - pnpm exec wrangler queues consumer worker add dogadopt-finder-snapshots-dlq dog-adopt-finder --batch-size=5 --message-retries=5 --retry-delay-secs=60 --dead-letter-queue=dogadopt-finder-snapshots
+  dead-letters:stop:
+    desc: Stop sending undelivered snapshots, so new ones wait in the dead-letter queue again
+    cmds:
+      - pnpm exec wrangler queues consumer worker remove dogadopt-finder-snapshots-dlq dog-adopt-finder
   fixtures:
     desc: Rebuild fixtures.generated.ts from fixtures/*.html
     cmds: [pnpm fixtures:build]
