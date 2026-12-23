@@ -28,7 +28,7 @@ POST /run/cardiff-dogs-home?mode=fixture
   -> POST /v1/ingest/rescues/{rescueId}/snapshots     Idempotency-Key = envelope id, bearer = FINDER_SERVICE_TOKEN
 ```
 
-The consumer acks on 2xx and on 400/401/404/409 (a retry cannot change those), and retries on 429, 5xx and network errors. An adapter that throws sends an `AdapterFailed` event on `finder.adapter.failed.v1` instead, which the consumer logs.
+The consumer acks on 2xx and on 400/401/404/409 (a retry cannot change those), and retries on 429, 5xx and network errors. The API answers 503 while an earlier attempt at the same snapshot is still running, so that retry is kept until the snapshot is stored. The API lets a retry take over an attempt that died after two minutes, so the retries in `wrangler.jsonc` (five, a minute apart) must keep outlasting that. An adapter that throws sends an `AdapterFailed` event on `finder.adapter.failed.v1` instead, which the consumer logs.
 
 Only factual, non-copyrightable data is captured: name, age category, size, gender, breed words, compatibility flags, and a *link* to the rescue's own image. Descriptions are never read. Anything a page does not state is `null`.
 
@@ -85,6 +85,6 @@ and set `API_BASE_URL` for production in `wrangler.jsonc`.
 
 ## Contracts pin
 
-`@dogadopt/contracts` is installed from git pinned to a commit of [dog-adopt-spec](https://github.com/dataGriff/dog-adopt-spec) (currently `831a65676ba4a9e4bda06de644f0b7611096e57f`), so an install without the lockfile still resolves to exactly what was tested. The lockfile resolves it to the GitHub tarball of that commit (`codeload.github.com/.../tar.gz/<sha>`), so installing needs neither git nor a token while dog-adopt-spec stays public. Move the pin with `pnpm add github:dataGriff/dog-adopt-spec#<new sha>` rather than editing `package.json` or `pnpm-lock.yaml` by hand, so the lockfile is regenerated with it.
+`@dogadopt/contracts` is installed from git pinned to a commit of [dog-adopt-spec](https://github.com/dataGriff/dog-adopt-spec) (currently `1dcdee5014e2960cfab6090af597f2f8a66fbc91`), so an install without the lockfile still resolves to exactly what was tested. The lockfile resolves it to the GitHub tarball of that commit (`codeload.github.com/.../tar.gz/<sha>`), so installing needs neither git nor a token while dog-adopt-spec stays public. Move the pin with `pnpm add github:dataGriff/dog-adopt-spec#<new sha>` rather than editing `package.json` or `pnpm-lock.yaml` by hand, so the lockfile is regenerated with it.
 
 To take a newer contract: move the pin as above, then `pnpm typecheck && pnpm test`. On a release, pin a tag instead.

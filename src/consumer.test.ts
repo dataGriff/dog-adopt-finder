@@ -1,6 +1,6 @@
 // Scenarios: The queue consumer posts the snapshot with the envelope id as Idempotency-Key / retries only what can succeed later
 import { describe, expect, it, vi } from 'vitest';
-import { EVENT_SOURCES, EVENT_TYPES, makeEvent, snapshotCapturedEvent } from '@dogadopt/contracts';
+import { EVENT_SOURCES, EVENT_TYPES, makeEvent, problemResponse, snapshotCapturedEvent } from '@dogadopt/contracts';
 import type { FinderEvent } from '@dogadopt/contracts';
 import { cardiffDogsHome, CARDIFF_LISTING_URL } from './adapters/cardiff-dogs-home/index.js';
 import { dispositionFor, handleBatch, handleMessage } from './consumer.js';
@@ -32,6 +32,23 @@ describe('Scenario Outline: The consumer retries only what can succeed later', (
     const fetchMock = vi.fn(async () => new Response(status === 200 ? JSON.stringify(result) : JSON.stringify({ type: 'about:blank', title: 'x', status, errorCode: 'internal_error' }), { status, headers: { 'content-type': status === 200 ? 'application/json' : 'application/problem+json' } }));
     expect(await handleMessage(message, env, { fetch: fetchMock as unknown as typeof fetch, log: () => {} })).toBe(outcome);
     expect(dispositionFor(status)).toBe(outcome);
+  });
+  it('a snapshot the API is still processing is retried with the same key until it lands', async () => {
+    // The first attempt timed out here but is still running in the API; it then fails, and the next retry is applied.
+    const answers = [
+      () => { throw new TypeError('timed out'); },
+      () => problemResponse('snapshot_in_progress'),
+      () => new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } }),
+    ];
+    const keys: (string | null)[] = [];
+    const fetchMock = vi.fn(async (input: Request) => { keys.push(input.headers.get('Idempotency-Key')); return answers[keys.length - 1]!(); });
+    const deliver = () => handleMessage(message, env, { fetch: fetchMock as unknown as typeof fetch, log: () => {} });
+    expect([await deliver(), await deliver(), await deliver()]).toEqual(['retry', 'retry', 'ack']);
+    expect(keys).toEqual([message.id, message.id, message.id]);
+  });
+  it('a different snapshot on a used key is final', async () => {
+    const fetchMock = vi.fn(async () => problemResponse('idempotency_conflict'));
+    expect(await handleMessage(message, env, { fetch: fetchMock as unknown as typeof fetch, log: () => {} })).toBe('ack');
   });
   it('a network error is retried', async () => {
     const fetchMock = vi.fn(async () => { throw new TypeError('fetch failed'); });
